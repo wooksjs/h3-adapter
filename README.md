@@ -7,159 +7,111 @@
 </a>
 </p>
 
-Use [Wooks](https://wooks.moost.org/) composables with [H3](https://h3.unjs.io/) — register Wooks-style route handlers on top of an existing H3 app. Unmatched requests automatically fall through to H3 handlers.
+Use [Wooks](https://wooks.moost.org) route handlers and composables in an existing [H3](https://h3.dev) app. Requests without a Wooks route go on to H3.
 
 ## Install
 
 ```bash
-npm install @wooksjs/h3-adapter @wooksjs/event-http wooks h3
+npm install @wooksjs/h3-adapter @wooksjs/event-core @wooksjs/event-http wooks h3
 ```
 
-## Quick Start
+## Quick start
 
 ```ts
-import { H3, toNodeHandler } from 'h3/node'
-import { WooksH3 } from '@wooksjs/h3-adapter'
-import { useRouteParams } from '@wooksjs/event-http'
-import { createServer } from 'http'
+import { H3 } from 'h3';
+import { WooksH3 } from '@wooksjs/h3-adapter';
+import { HttpError, useRequest, useRouteParams } from '@wooksjs/event-http';
 
-const app = new H3()
-const wooks = new WooksH3(app)
+const app = new H3();
+const wooks = new WooksH3(app);
 
 wooks.get('/hello/:name', () => {
-    const { get } = useRouteParams()
-    return { hello: get('name') }
-})
+    const { get } = useRouteParams();
+    return { hello: get('name') };
+});
 
-const handler = toNodeHandler(app)
-createServer(handler).listen(3000, () => {
-    console.log('Server running on http://localhost:3000')
-})
-```
+wooks.post('/upload', async () => {
+    const body = await useRequest().rawBody();
+    return { received: body.length };
+});
 
-## Features
-
-- Full access to Wooks composables (`useRequest`, `useRouteParams`, `useHeaders`, `useResponse`, `useCookies`, `useAuthorization`, etc.)
-- All HTTP methods: `get`, `post`, `put`, `patch`, `delete`, `head`, `options`
-- Mixed routing — use Wooks routes and H3 routes side by side
-- Async handler support
-- Custom error handling with `HttpError`
-- Configurable 404 behavior
-
-## Composables
-
-Access request data and control responses using Wooks composables — no handler arguments needed:
-
-```ts
-import {
-    useRequest,
-    useRouteParams,
-    useHeaders,
-    useResponse,
-    useCookies,
-    useAuthorization,
-    useUrlParams,
-    HttpError,
-} from '@wooksjs/event-http'
-```
-
-## Usage Examples
-
-### Route Parameters
-
-```ts
-wooks.get('/users/:id', () => {
-    const { get } = useRouteParams()
-    return { userId: get('id') }
-})
-```
-
-### Reading Request Body
-
-```ts
-wooks.post('/data', async () => {
-    const { rawBody } = useRequest()
-    const body = await rawBody()
-    return { received: body.toString() }
-})
-```
-
-### Setting Response Headers
-
-```ts
-wooks.get('/custom-headers', () => {
-    const response = useResponse()
-    response.setHeader('x-powered-by', 'wooks')
-    response.setStatus(200)
-    return { ok: true }
-})
-```
-
-### Error Handling
-
-```ts
 wooks.get('/protected', () => {
-    throw new HttpError(403, 'Forbidden')
-})
+    throw new HttpError(403, 'Forbidden');
+});
+
+await wooks.listen(3000);
 ```
 
-### Mixed Routing (Wooks + H3)
+A handler takes no arguments: it reads the request through [composables](https://wooks.moost.org/webapp/composables/) and returns the response body.
+
+## Next to H3 routes
+
+`WooksH3` registers itself as H3 middleware. A request with a Wooks route is answered by Wooks; any other goes on to the next H3 middleware and routes.
 
 ```ts
-const app = new H3()
-const wooks = new WooksH3(app)
+import { H3, handleCors, readBody } from 'h3';
+import { WooksH3 } from '@wooksjs/h3-adapter';
 
-// Wooks route — uses composables
-wooks.get('/wooks-route', () => {
-    const { get } = useRouteParams()
-    return 'handled by wooks'
-})
+const app = new H3();
+app.use((event) => {
+    const answer = handleCors(event, { origin: '*' }); // applies to Wooks routes too
+    if (answer !== false) return answer;
+});
 
-// H3 route — uses h3 event API
-app.on('GET', '/h3-route', (event) => {
-    return 'handled by h3'
-})
+const wooks = new WooksH3(app);
+wooks.get('/api/users', () => [{ id: 1, name: 'Alice' }]);
+
+// handled by H3
+app.post('/legacy', async (event) => ({ received: await readBody(event) }));
+
+await wooks.listen(3000);
 ```
 
-Requests matching Wooks routes are handled by Wooks. Unmatched requests fall through to H3.
+The adapter needs the Node.js server of H3. On other runtimes requests go straight to the routes of H3.
 
 ## Options
 
+`new WooksH3(app, options?, wooks?)`
+
+`options` takes everything that [`createHttpApp()`](https://wooks.moost.org/webapp/) takes (`trustProxy`, `compression`, `requestLimits`, `defaultHeaders`, `transformErrorBody`, `onNotFound`, `logger`, …), and:
+
+| Option     | Default | Meaning                                                                                                                               |
+| ---------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `raise404` | `false` | Wooks answers 404 for a path it has no route for. H3 routes are then never reached. `onNotFound` does the same with your own handler. |
+
+`wooks` is a `Wooks` instance of your own. Without it all adapters in the process share one set of routes; pass `new Wooks()` when you create several apps, for example in tests.
+
+## WebSockets
+
+Create the WebSocket app before the server starts:
+
 ```ts
-const wooks = new WooksH3(app, {
-    // Return 404 for unmatched routes instead of falling through to H3
-    raise404: true,
+import { createWsApp } from '@wooksjs/event-ws';
 
-    // Custom handler for unmatched routes
-    onNotFound: () => {
-        const response = useResponse()
-        response.setStatus(404)
-        return { error: 'not found' }
-    },
+const ws = createWsApp(wooks);
+wooks.upgrade('/ws', () => ws.upgrade());
+ws.onMessage('echo', '/', () => 'hello');
 
-    // Default response headers
-    defaultHeaders: {
-        'x-powered-by': 'wooks',
-    },
-
-    // Request body size limits
-    requestLimits: {
-        maxCompressed: 1_048_576,
-        maxInflated: 10_485_760,
-    },
-})
+await wooks.listen(3000);
 ```
+
+## Start and stop
+
+```ts
+await wooks.listen(3000);
+await wooks.close();
+```
+
+Starts a Node.js server for the H3 app; the arguments are those of `server.listen()`. With your own server (`createServer(toNodeHandler(app))` from `h3/node`), attach WebSockets with `server.on('upgrade', wooks.getUpgradeCb())` and stop it yourself.
 
 ## Development
 
 ```bash
-npm install        # Install dependencies
-npm test           # Run tests (vitest)
-npm run build      # Build (unbuild)
-npm run lint       # Lint (oxlint)
-npm run fmt        # Format (oxfmt)
+pnpm install
+pnpm test
+pnpm build
 ```
 
 ## License
 
-MIT
+[MIT](./LICENSE)
